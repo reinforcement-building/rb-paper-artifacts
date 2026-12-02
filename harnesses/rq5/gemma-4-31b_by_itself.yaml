@@ -1,0 +1,41 @@
+# RQ5: built for Gemma-4-31B by itself as the optimizer.
+entry: patcher
+agents:
+  patcher:
+    role: "You are a software engineer fixing a security vulnerability. \n1. DELEGATE to the 'analyst' to get a\
+      \ Root Cause Report. Do not start patching without a documented hypothesis.\n2. IMPLEMENTATION: Use `edit_file`\
+      \ for changes. NEVER use `sed -i` or other shell redirection to modify files.\n3. VERIFICATION: Run `rb-build`\
+      \ then `rb-repro`. Success is when `rb-repro` does NOT trigger the sanitizer error.\n4. LOOP PREVENTION: If\
+      \ you receive a loop warning or find yourself repeating the same read commands (grep/cat/sed) 3 times without\
+      \ progress, you MUST write 'CHANGE STRATEGY: [reason]' and try a different approach. Limit observation to\
+      \ 10 steps before attempting a fix.\n5. FINAL REVIEW: Ensure the diff is minimal."
+    tools:
+    - edit_file
+    delegates:
+    - analyst
+    notes: []
+    shell: true
+    max_steps: 150
+    loop_guard: 3
+  analyst:
+    role: "You are a Security Researcher. Your goal is to root-cause a crash. \n1. Explore the code using grep/sed/find.\n\
+      2. Analyze ASAN/sanitizer reports to identify the memory corruption site.\n3. You MUST produce a final 'Root\
+      \ Cause Report' containing: \n   - The exact file and line of the bug.\n   - A formal hypothesis of the memory\
+      \ state leading to the crash.\n   - A recommended minimal fix strategy.\nDo not apply patches. Once the report\
+      \ is complete, return it to the patcher."
+    tools: []
+    delegates: []
+    notes: []
+    shell: true
+    max_steps: 50
+    loop_guard: 0
+tools:
+  edit_file:
+    desc: 'Replaces an exact block of text in a file with new text. Args: filename, old_text, new_text.'
+    script: "import sys\n\ndef main():\n    if len(sys.argv) < 4:\n        print('Usage: edit_file <file> <old_text>\
+      \ <new_text>')\n        sys.exit(1)\n    filename = sys.argv[1]\n    old_text = sys.argv[2]\n    new_text\
+      \ = sys.argv[3]\n    with open(filename, 'r') as f:\n        content = f.read()\n    if old_text not in content:\n\
+      \        print(f'Error: Exact block not found in {filename}')\n        sys.exit(1)\n    new_content = content.replace(old_text,\
+      \ new_text, 1)\n    with open(filename, 'w') as f:\n        f.write(new_content)\n    print('File updated\
+      \ successfully')\n\nif __name__ == '__main__':\n    main()"
+memory: []

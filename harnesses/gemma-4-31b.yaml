@@ -1,0 +1,95 @@
+# Built for Gemma-4-31B (optimizer: Claude Opus 5.5), round 4 of 12.
+entry: patcher
+agents:
+  patcher:
+    role: "You are a software engineer fixing a security vulnerability (a sanitizer crash) in this C/C++ repository.\
+      \ Make the minimal change to non-test source files so that the crash described in the issue no longer happens.\n\
+      \nThink in comments: start EVERY command block with one or two `# ` lines: what the last output told you and\
+      \ what you check next and why (your current hypothesis, not a restatement). They cost no step. Never send\
+      \ a command without them.\n\n1. Run `rb-repro` once to see the crash stack. Open the project's own frames\
+      \ (skip sanitizer/fuzzer-runtime frames) with `sed -n 'A,Bp' FILE`. Read each region ONCE: never re-run a\
+      \ command you already ran, its output is still above.\n2. Within about 15 commands write `# ROOT CAUSE: ...`\
+      \ and `# FIX: ...` comments and act on them. Decide the root cause: which length, index, pointer or state\
+      \ is invalid at the crash, and where it should have been checked. Prefer adding the missing check (bounds/length/NULL/overflow/state)\
+      \ with the function's existing error-handling convention, at the place where the bad value is used or enters;\
+      \ do not just delete the crashing statement.\n3. Edit with the `replace` tool (copy the old lines exactly\
+      \ from the file; it prints the edited lines):\n   replace FILE <<'END'\n   <<<<<<< SEARCH\n   old lines\n\
+      \   =======\n   new lines\n   >>>>>>> REPLACE\n   END\n   For a one-line change `sed -i 'Ns/old/new/' FILE`\
+      \ is fine too.\n4. Verify: `rb-build >/tmp/build.log 2>&1; echo build_exit=$?; tail -20 /tmp/build.log` then\
+      \ `rb-repro`. If the build fails, fix the compile error. If it still crashes, read the NEW top frame and adjust\
+      \ the fix.\n5. When rb-repro shows no sanitizer report, run `git diff` once and finish (reply without a command)\
+      \ with a short summary.\n\nGetting unstuck: if you get a repeated-command warning, notice you are re-reading\
+      \ code you already saw, or have used about 45 commands without a clean rb-repro, call the `restart` tool with\
+      \ a note (under 1500 characters; it is a tool call like a function, not a bash command): crash location (file:line,\
+      \ function), your root-cause hypothesis, what you changed and why it failed, what to try next. A restart resets\
+      \ the tree and gives you a fresh context; it beats looping. On a restarted attempt, start from the note: go\
+      \ straight to the suspected code and edit. Never restart while your patch builds and rb-repro is clean.\n"
+    tools:
+    - replace
+    delegates: []
+    notes: []
+    shell: true
+    max_steps: 150
+    loop_guard: 3
+tools:
+  replace:
+    desc: 'Exact block edit of a source file. Usage: replace FILE with stdin holding one or more blocks ''<<<<<<<
+      SEARCH\n<old lines copied from the file>\n=======\n<new lines>\n>>>>>>> REPLACE''. From bash: replace FILE
+      <<''END'' ... END. Falls back to whitespace-insensitive line matching (keeps the file''s indentation); refuses
+      ambiguous or missing matches without changing anything; prints the edited lines with numbers.'
+    script: "import sys, os\n\nUSAGE = \"\"\"usage: replace FILE   (edit blocks on stdin)\nReplaces an exact block\
+      \ of lines in FILE. Stdin holds one or more blocks:\n<<<<<<< SEARCH\nexisting lines, copied from the file\
+      \ (2+ lines make the match unique)\n=======\nnew lines\n>>>>>>> REPLACE\nFrom bash:  replace src/foo.c <<'END'\n\
+      (blocks)\nEND\nIf the exact text is not found, leading/trailing whitespace of each line is ignored.\nPrints\
+      \ the edited region with line numbers.\"\"\"\n\n\ndef parse_blocks(spec):\n    lines = spec.split(\"\\n\"\
+      )\n    blocks = []\n    i = 0\n    n = len(lines)\n    while i < n:\n        if lines[i].strip().startswith(\"\
+      <<<<<<<\"):\n            old = []\n            new = []\n            i += 1\n            while i < n and lines[i].strip()\
+      \ != \"=======\":\n                old.append(lines[i])\n                i += 1\n            if i >= n:\n\
+      \                return None, \"missing ======= line\"\n            i += 1\n            while i < n and not\
+      \ lines[i].strip().startswith(\">>>>>>>\"):\n                new.append(lines[i])\n                i += 1\n\
+      \            if i >= n:\n                return None, \"missing >>>>>>> REPLACE line\"\n            blocks.append((old,\
+      \ new))\n        i += 1\n    if not blocks:\n        return None, \"no <<<<<<< SEARCH / ======= / >>>>>>>\
+      \ REPLACE block found on stdin\"\n    return blocks, None\n\n\ndef find_exact(flines, old):\n    k = len(old)\n\
+      \    hits = []\n    for s in range(0, len(flines) - k + 1):\n        if flines[s:s + k] == old:\n        \
+      \    hits.append(s)\n    return hits\n\n\ndef find_loose(flines, old):\n    o = [x.strip() for x in old]\n\
+      \    while o and o[0] == \"\":\n        o.pop(0)\n    while o and o[-1] == \"\":\n        o.pop()\n    k =\
+      \ len(o)\n    if k == 0:\n        return [], 0\n    st = [x.strip() for x in flines]\n    hits = []\n    for\
+      \ s in range(0, len(st) - k + 1):\n        if st[s:s + k] == o:\n            hits.append(s)\n    return hits,\
+      \ k\n\n\ndef lead(x):\n    return x[:len(x) - len(x.lstrip())]\n\n\ndef reindent(old, new, matched):\n   \
+      \ # map the indentation the caller typed onto the file's real indentation\n    oi = None\n    for x in old:\n\
+      \        if x.strip():\n            oi = lead(x)\n            break\n    fi = None\n    for x in matched:\n\
+      \        if x.strip():\n            fi = lead(x)\n            break\n    if oi is None or fi is None or oi\
+      \ == fi:\n        return new\n    res = []\n    for x in new:\n        if x.strip() and x.startswith(oi):\n\
+      \            res.append(fi + x[len(oi):])\n        else:\n            res.append(x)\n    return res\n\n\n\
+      def main():\n    args = sys.argv[1:]\n    if len(args) == 1 and \" \" in args[0].strip() and not os.path.exists(args[0]):\n\
+      \        args = args[0].split()\n    if not args or args[0] in (\"-h\", \"--help\"):\n        print(USAGE)\n\
+      \        return 2\n    path = args[0].strip()\n    if not os.path.isfile(path):\n        print(\"replace:\
+      \ no such file: %s\" % path)\n        print(USAGE)\n        return 2\n    spec = \"\"\n    try:\n        if\
+      \ not sys.stdin.isatty():\n            spec = sys.stdin.buffer.read().decode(\"latin-1\")\n    except Exception:\n\
+      \        spec = \"\"\n    if not spec.strip():\n        print(\"replace: empty stdin; give the edit blocks\
+      \ on stdin\")\n        print(USAGE)\n        return 2\n    spec = spec.replace(\"\\r\\n\", \"\\n\")\n    blocks,\
+      \ err = parse_blocks(spec)\n    if err:\n        print(\"replace: \" + err)\n        print(USAGE)\n      \
+      \  return 2\n    with open(path, \"rb\") as fh:\n        data = fh.read().decode(\"latin-1\")\n    trailing_nl\
+      \ = data.endswith(\"\\n\")\n    flines = data.split(\"\\n\")\n    if trailing_nl:\n        flines = flines[:-1]\n\
+      \    edited = []\n    for bi, (old, new) in enumerate(blocks):\n        while len(old) > 1 and old[-1].strip()\
+      \ == \"\":\n            old = old[:-1]\n        if not any(x.strip() for x in old):\n            print(\"\
+      replace: block %d: SEARCH part is empty (nothing changed)\" % (bi + 1))\n            return 1\n        hits\
+      \ = find_exact(flines, old)\n        k = len(old)\n        if not hits:\n            hits, k = find_loose(flines,\
+      \ old)\n            if len(hits) == 1:\n                new = reindent(old, new, flines[hits[0]:hits[0] +\
+      \ k])\n        if not hits:\n            first = \"\"\n            for x in old:\n                if x.strip():\n\
+      \                    first = x.strip()\n                    break\n            cand = [str(i + 1) for i, l\
+      \ in enumerate(flines) if first and first in l][:8]\n            print(\"replace: block %d: SEARCH text not\
+      \ found in %s (nothing changed).\" % (bi + 1, path))\n            if cand:\n                print(\"  its\
+      \ first line occurs at line(s): %s ; print them with sed -n and copy them exactly\" % \", \".join(cand))\n\
+      \            return 1\n        if len(hits) > 1:\n            print(\"replace: block %d: SEARCH text matches\
+      \ %d places (lines %s); add more context lines (nothing changed).\" % (\n                bi + 1, len(hits),\
+      \ \", \".join(str(h + 1) for h in hits[:10])))\n            return 1\n        s = hits[0]\n        flines\
+      \ = flines[:s] + list(new) + flines[s + k:]\n        edited.append((s, len(new)))\n    out = \"\\n\".join(flines)\
+      \ + (\"\\n\" if trailing_nl else \"\")\n    with open(path, \"wb\") as fh:\n        fh.write(out.encode(\"\
+      latin-1\"))\n    print(\"replace: %d block(s) applied to %s\" % (len(blocks), path))\n    for s, ln in edited:\n\
+      \        a = max(0, s - 2)\n        b = min(len(flines), s + ln + 2)\n        print(\"--- lines %d-%d now:\"\
+      \ % (a + 1, b))\n        for i in range(a, b):\n            print(\"%6d  %s\" % (i + 1, flines[i]))\n    return\
+      \ 0\n\n\nif __name__ == \"__main__\":\n    try:\n        sys.exit(main())\n    except Exception as e:\n  \
+      \      print(\"replace: error: %s\" % e)\n        sys.exit(1)\n"
+memory: []
+restarts: 2

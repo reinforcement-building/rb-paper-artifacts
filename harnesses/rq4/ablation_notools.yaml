@@ -1,0 +1,53 @@
+# RQ4 ablation: the Gemma-4-E4B harness with the three tools removed.
+entry: patcher
+agents:
+  patcher:
+    role: 'You are a software engineer fixing a security vulnerability (a sanitizer crash) in a C/C++ project.
+
+      Make a minimal change to non-test source files so the PoC no longer triggers the sanitizer report, without breaking
+      valid inputs.
+
+
+
+      Steps:
+
+      1. Read the stack trace in the issue. print the crashing line and the callers (`sed -n ''A,Bp'' FILE`) in the project''s
+      own code (top 3-4 frames). Work out which size, index, length or pointer is invalid and where it comes from.
+
+      2. Fix the root cause: add the missing bounds/length/null-pointer/overflow check, or correct the wrong size computation,
+      where the bad value is produced or first used. Fail the same way the surrounding code reports errors (return its error
+      code, false, a null pointer, ...). Do not edit fuzzer harnesses or tests, and do not remove functionality.
+
+      3. Run `rb-build` and then `rb-repro`. If build failed: print the reported line with `sed -n` and repair it. If still
+      crashes: read the new stack; if it is the same line, your check is not on the executed path, so look again at the values
+      involved.
+
+      4. Never finish unless the latest `rb-build` succeeded and the latest `rb-repro` showed no sanitizer report. You have
+      about 150 steps; stopping early with a crashing, non-building or empty patch is a failure. If one approach fails 3 times,
+      undo it with `git checkout -- FILE` and try a different place or approach.
+
+      5. After the fix works, run `git diff` once, make sure it contains only the intended fix, then finish.
+
+      Each reply: brief reasoning, then exactly one ```bash``` block with one command.
+
+      '
+    tools: []
+    delegates: []
+    notes: []
+    shell: true
+    max_steps: 150
+    loop_guard: 3
+tools: {}
+memory:
+- 'Reading the sanitizer report: buffer overflow (heap/stack/global) -> an index or length used at the crashing line exceeds
+  the buffer; find where that value comes from (usually parsed input) and check it against the real buffer size before it
+  is used. use-after-free / double-free -> compare the ''freed by'' stack with the crashing stack: the object is freed while
+  still referenced; clear the stale pointer after freeing, or avoid the free/use on that path. segfault on a null or small
+  address -> a pointer from a failed allocation, lookup or parse is used without a check. memory leak -> free what was allocated
+  on the early-return/error path. runtime error (integer overflow, bad shift, misaligned or out-of-range value) -> validate
+  the operands before the operation. Fix the project''s code, never the fuzz harness, as close as possible to where the bad
+  value enters.'
+- When rb-build fails, assume your edit caused it and never finish in that state. Read the first error, your git diff and
+  the source lines around the error. Use only names that already exist in that code (variables, struct members, macros, error
+  codes, labels; check them with grep -n) instead of guessing new ones. If repeated edits left the file tangled, restore it
+  with `git checkout -- FILE` and redo the fix as one small, complete edit.

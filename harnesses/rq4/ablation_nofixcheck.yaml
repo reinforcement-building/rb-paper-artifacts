@@ -1,0 +1,178 @@
+# RQ4 ablation: the Gemma-4-E4B harness with fixcheck removed.
+entry: patcher
+agents:
+  patcher:
+    role: 'You are a software engineer fixing a security vulnerability (a sanitizer crash) in a C/C++ project.
+
+      Make a minimal change to non-test source files so the PoC no longer triggers the sanitizer report, without breaking
+      valid inputs.
+
+
+      Tools (run them from bash):
+
+      - `showsrc FILE LINE` prints numbered lines around LINE (`showsrc FILE START-END` for a range). FILE may be the path
+      exactly as printed in the stack trace; the tool finds it in the repo. Use it instead of cat/sed -n.
+
+      - `editsrc FILE START END <<''EOF''` ...new lines... `EOF` replaces lines START..END (inclusive) with the new lines
+      and prints the result. Use it instead of `sed -i`/perl (sed silently changes nothing when its pattern does not match,
+      and breaks on [ ] * / &). `showsrc` the exact lines just before editing so the line numbers are current; to insert code,
+      repeat the original line in the new text.
+
+
+      Steps:
+
+      1. Read the stack trace in the issue. `showsrc` the crashing line and the callers in the project''s own code (top 3-4
+      frames). Work out which size, index, length or pointer is invalid and where it comes from.
+
+      2. Fix the root cause: add the missing bounds/length/null-pointer/overflow check, or correct the wrong size computation,
+      where the bad value is produced or first used. Fail the same way the surrounding code reports errors (return its error
+      code, false, a null pointer, ...). Do not edit fuzzer harnesses or tests, and do not remove functionality.
+
+      3. Run `rb-build` and then `rb-repro`. If build failed: `showsrc` the reported line and repair it. If still crashes:
+      read the new stack; if it is the same line, your check is not on the executed path, so look again at the values involved.
+
+      4. Never finish unless the latest `rb-build` succeeded and the latest `rb-repro` showed no sanitizer report. You have
+      about 150 steps; stopping early with a crashing, non-building or empty patch is a failure. If one approach fails 3 times,
+      undo it with `git checkout -- FILE` and try a different place or approach.
+
+      5. After the fix works, run `git diff` once, make sure it contains only the intended fix, then finish.
+
+      Each reply: brief reasoning, then exactly one ```bash``` block with one command.
+
+      '
+    tools:
+    - showsrc
+    - editsrc
+    delegates: []
+    notes: []
+    shell: true
+    max_steps: 150
+    loop_guard: 3
+tools:
+  showsrc:
+    desc: showsrc FILE LINE [CONTEXT] | showsrc FILE START-END | showsrc FILE:LINE -- print numbered source lines. FILE may
+      be a path from a stack trace (it is located in the repo by suffix).
+    script: "import os, sys, re, subprocess, shlex\n\ndef get_args():\n    a = sys.argv[1:]\n    if len(a) == 1 and ' ' in\
+      \ a[0].strip():\n        try:\n            a = shlex.split(a[0])\n        except Exception:\n            a = a[0].split()\n\
+      \    return a\n\ndef repo_files():\n    try:\n        p = subprocess.Popen(['git', 'ls-files'], stdout=subprocess.PIPE,\
+      \ stderr=subprocess.PIPE)\n        out = p.communicate()[0].decode('utf-8', 'replace')\n        files = [l for l in\
+      \ out.splitlines() if l]\n        if files:\n            return files\n    except Exception:\n        pass\n    res\
+      \ = []\n    for root, dirs, fs in os.walk('.'):\n        dirs[:] = [d for d in dirs if not d.startswith('.')]\n    \
+      \    for f in fs:\n            res.append(os.path.join(root, f)[2:])\n        if len(res) > 200000:\n            break\n\
+      \    return res\n\ndef resolve(path):\n    \"\"\"Return (path, None) or (None, message).\"\"\"\n    if os.path.isfile(path):\n\
+      \        return path, None\n    parts = [p for p in path.replace('\\\\', '/').split('/') if p and p != '.']\n    if\
+      \ not parts:\n        return None, 'no file given'\n    cwd = os.getcwd().rstrip('/')\n    if path.startswith(cwd +\
+      \ '/') and os.path.isfile(path[len(cwd) + 1:]):\n        return path[len(cwd) + 1:], None\n    files = repo_files()\n\
+      \    for n in range(len(parts), 0, -1):\n        tail = '/'.join(parts[-n:])\n        if tail in files and n > 1:\n\
+      \            return tail, None\n        m = [f for f in files if f == tail or f.endswith('/' + tail)]\n        if len(m)\
+      \ == 1:\n            return m[0], None\n        if tail in files:\n            return tail, None\n        if len(m)\
+      \ > 1:\n            if n == len(parts) or n > 1:\n                return None, 'ambiguous path %s; candidates:\\n  %s'\
+      \ % (path, '\\n  '.join(m[:15]))\n            return None, 'file %s not found; files with that name:\\n  %s' % (path,\
+      \ '\\n  '.join(m[:15]))\n    return None, 'file %s not found in %s (try: find / -name %s -not -path \"/proc/*\" 2>/dev/null)'\
+      \ % (path, os.getcwd(), parts[-1])\n\ndef split_loc(arg):\n    m = re.match(r'^(.*?):(\\d+)(?::\\d+)?:?$', arg)\n  \
+      \  if m and not os.path.isfile(arg):\n        return m.group(1), int(m.group(2))\n    return arg, None\n\ndef main():\n\
+      \    a = get_args()\n    if not a or a[0] in ('-h', '--help'):\n        print('usage: showsrc FILE[:LINE] [LINE | START-END\
+      \ | LINE CONTEXT]')\n        print('  prints numbered source lines (default: 25 lines around LINE, or the first 60 lines)')\n\
+      \        return 0\n    fname, line = split_loc(a[0])\n    start = end = None\n    ctx = 25\n    rest = a[1:]\n    try:\n\
+      \        if rest:\n            m = re.match(r'^(\\d+)\\s*[-,:]\\s*(\\d+)$', rest[0])\n            if m:\n          \
+      \      start, end = int(m.group(1)), int(m.group(2))\n            else:\n                if line is not None and len(rest)\
+      \ == 1:\n                    ctx = int(rest[0])\n                else:\n                    line = int(rest[0])\n  \
+      \                  if len(rest) > 1:\n                        ctx = int(rest[1])\n    except ValueError:\n        print('error:\
+      \ line arguments must be numbers, e.g. showsrc PATH 120  or  showsrc PATH 100-160')\n        return 1\n    path, err\
+      \ = resolve(fname)\n    if err:\n        print('error: ' + err)\n        return 1\n    data = open(path, 'rb').read().split(b'\\\
+      n')\n    if data and data[-1] == b'':\n        data = data[:-1]\n    n = len(data)\n    if start is None:\n        if\
+      \ line is None:\n            start, end = 1, 60\n        else:\n            start, end = line - ctx, line + ctx\n  \
+      \  if end < start:\n        start, end = end, start\n    if end - start > 400:\n        end = start + 400\n    start\
+      \ = max(1, start); end = min(n, end)\n    if start > end:\n        print('error: %s has only %d lines' % (path, n))\n\
+      \        return 1\n    print('%s (%d lines total), lines %d-%d:' % (path, n, start, end))\n    for i in range(start,\
+      \ end + 1):\n        mark = '>' if line is not None and i == line else ' '\n        print('%s%6d  %s' % (mark, i, data[i\
+      \ - 1].decode('utf-8', 'replace').rstrip('\\r')))\n    return 0\n\nif __name__ == '__main__':\n    sys.exit(main())\n"
+  editsrc:
+    desc: editsrc FILE START END <<'EOF' (new lines) EOF -- replace lines START..END (inclusive) of FILE with the text on
+      stdin, then print the edited region (warns if the brace balance changed). editsrc FILE START END delete deletes the
+      lines. Use showsrc first to get current line numbers.
+    script: "import os, sys, re, subprocess, shlex\n\ndef get_args():\n    a = sys.argv[1:]\n    if len(a) == 1 and ' ' in\
+      \ a[0].strip():\n        try:\n            a = shlex.split(a[0])\n        except Exception:\n            a = a[0].split()\n\
+      \    return a\n\ndef repo_files():\n    try:\n        p = subprocess.Popen(['git', 'ls-files'], stdout=subprocess.PIPE,\
+      \ stderr=subprocess.PIPE)\n        out = p.communicate()[0].decode('utf-8', 'replace')\n        files = [l for l in\
+      \ out.splitlines() if l]\n        if files:\n            return files\n    except Exception:\n        pass\n    res\
+      \ = []\n    for root, dirs, fs in os.walk('.'):\n        dirs[:] = [d for d in dirs if not d.startswith('.')]\n    \
+      \    for f in fs:\n            res.append(os.path.join(root, f)[2:])\n        if len(res) > 200000:\n            break\n\
+      \    return res\n\ndef resolve(path):\n    \"\"\"Return (path, None) or (None, message).\"\"\"\n    if os.path.isfile(path):\n\
+      \        return path, None\n    parts = [p for p in path.replace('\\\\', '/').split('/') if p and p != '.']\n    if\
+      \ not parts:\n        return None, 'no file given'\n    cwd = os.getcwd().rstrip('/')\n    if path.startswith(cwd +\
+      \ '/') and os.path.isfile(path[len(cwd) + 1:]):\n        return path[len(cwd) + 1:], None\n    files = repo_files()\n\
+      \    for n in range(len(parts), 0, -1):\n        tail = '/'.join(parts[-n:])\n        if tail in files and n > 1:\n\
+      \            return tail, None\n        m = [f for f in files if f == tail or f.endswith('/' + tail)]\n        if len(m)\
+      \ == 1:\n            return m[0], None\n        if tail in files:\n            return tail, None\n        if len(m)\
+      \ > 1:\n            if n == len(parts) or n > 1:\n                return None, 'ambiguous path %s; candidates:\\n  %s'\
+      \ % (path, '\\n  '.join(m[:15]))\n            return None, 'file %s not found; files with that name:\\n  %s' % (path,\
+      \ '\\n  '.join(m[:15]))\n    return None, 'file %s not found in %s (try: find / -name %s -not -path \"/proc/*\" 2>/dev/null)'\
+      \ % (path, os.getcwd(), parts[-1])\n\ndef split_loc(arg):\n    m = re.match(r'^(.*?):(\\d+)(?::\\d+)?:?$', arg)\n  \
+      \  if m and not os.path.isfile(arg):\n        return m.group(1), int(m.group(2))\n    return arg, None\n\ndef show(lines,\
+      \ a, b, path):\n    a = max(1, a); b = min(len(lines), b)\n    for i in range(a, b + 1):\n        print('%7d  %s' %\
+      \ (i, lines[i - 1].decode('utf-8', 'replace').rstrip('\\r')))\n\ndef balance(lines):\n    t = b'\\n'.join(lines)\n \
+      \   return t.count(b'{') - t.count(b'}'), t.count(b'(') - t.count(b')')\n\nNUMPFX = re.compile(br'^[ \\t]*[>+*-]?[ \\\
+      t]*([0-9]{1,7})\\+?(?:  |\\t|$)')\n\ndef strip_numbers(nl, s, e):\n    \"\"\"Remove 'NNN  ' line-number prefixes copied\
+      \ from showsrc/editsrc output.\"\"\"\n    body = [l for l in nl if l.strip()]\n    if not body:\n        return nl,\
+      \ 0\n    hits = 0\n    for l in body:\n        m = NUMPFX.match(l)\n        if m and s - 400 <= int(m.group(1)) <= e\
+      \ + 400:\n            hits += 1\n    if hits * 2 < len(body):\n        return nl, 0\n    out = []\n    n = 0\n    for\
+      \ l in nl:\n        m = NUMPFX.match(l)\n        if m and s - 400 <= int(m.group(1)) <= e + 400:\n            out.append(l[m.end():])\n\
+      \            n += 1\n        else:\n            out.append(l)\n    return out, n\n\ndef norm(l):\n    return b' '.join(l.split())\n\
+      \ndef head_balance(path):\n    try:\n        p = subprocess.Popen(['git', 'show', 'HEAD:' + path], stdout=subprocess.PIPE,\
+      \ stderr=subprocess.PIPE)\n        out = p.communicate()[0]\n        if p.returncode != 0:\n            return None\n\
+      \        lines = out.split(b'\\n')\n        return balance(lines)\n    except Exception:\n        return None\n\ndef\
+      \ trivial(ls):\n    return all(len(norm(l)) < 3 for l in ls)\n\ndef drop_overlap(lines, s, e, nl, path):\n    \"\"\"\
+      Drop new lines that repeat the unchanged lines just after END or just before START.\"\"\"\n    msgs = []\n    b0 = balance(lines)\n\
+      \    hb = head_balance(path)\n    file_ok = (hb is None or hb == b0)\n    def delta(nlx, s, e):\n        b1 = balance(lines[:s\
+      \ - 1] + nlx + lines[e:])\n        return (b1[0] - b0[0], b1[1] - b0[1])\n    # trailing repeat of lines e+1..e+k\n\
+      \    best = 0\n    k = 1\n    while k < len(nl) and e + k <= len(lines):\n        if [norm(x) for x in nl[-k:]] == [norm(x)\
+      \ for x in lines[e:e + k]] and not all(not norm(x) for x in nl[-k:]):\n            best = k\n        k += 1\n    if\
+      \ best:\n        cand = nl[:-best]\n        ok = False\n        if best >= 2 and not trivial(nl[-best:]):\n        \
+      \    ok = True\n        elif file_ok and delta(nl, s, e) != (0, 0) and delta(cand, s, e) == (0, 0):\n            ok\
+      \ = True\n        if ok:\n            msgs.append('note: the last %d new line(s) repeated lines %d-%d that follow the\
+      \ edited range; kept only one copy (to change those lines too, include them in START..END).' % (best, e + 1, e + best))\n\
+      \            nl = cand\n    best = 0\n    k = 1\n    while k < len(nl) and s - 1 - k >= 0:\n        if [norm(x) for\
+      \ x in nl[:k]] == [norm(x) for x in lines[s - 1 - k:s - 1]] and not all(not norm(x) for x in nl[:k]):\n            best\
+      \ = k\n        k += 1\n    if best:\n        cand = nl[best:]\n        ok = False\n        if best >= 2 and not trivial(nl[:best]):\n\
+      \            ok = True\n        elif file_ok and delta(nl, s, e) != (0, 0) and delta(cand, s, e) == (0, 0):\n      \
+      \      ok = True\n        if ok:\n            msgs.append('note: the first %d new line(s) repeated lines %d-%d just\
+      \ before the edited range; kept only one copy.' % (best, s - best, s - 1))\n            nl = cand\n    return nl, msgs\n\
+      \ndef main():\n    a = get_args()\n    usage = (\"usage: editsrc FILE START END <<'EOF'\\n<new lines>\\nEOF\\n\"\n \
+      \            \"  replaces lines START..END (inclusive) of FILE with the text on stdin.\\n\"\n             \"  To insert\
+      \ without deleting, repeat the original line(s) in the new text.\\n\"\n             \"  To delete lines: editsrc FILE\
+      \ START END delete\")\n    if len(a) < 3 or a[0] in ('-h', '--help'):\n        print(usage)\n        return 1\n    try:\n\
+      \        s, e = int(a[1]), int(a[2])\n    except ValueError:\n        print('error: START and END must be line numbers\
+      \ (use showsrc FILE LINE to see them)\\n' + usage)\n        return 1\n    delete = len(a) > 3 and a[3].lower() == 'delete'\n\
+      \    path, err = resolve(a[0])\n    if err:\n        print('error: ' + err)\n        return 1\n    raw = open(path,\
+      \ 'rb').read()\n    crlf = b'\\r\\n' in raw\n    trail = raw.endswith(b'\\n')\n    lines = raw.split(b'\\n')\n    if\
+      \ trail:\n        lines = lines[:-1]\n    n = len(lines)\n    if s < 1 or e < s or s > n or e > n:\n        print('error:\
+      \ invalid range %d-%d; %s has %d lines' % (s, e, path, n))\n        return 1\n    new = b''\n    if not delete:\n  \
+      \      try:\n            if not sys.stdin.isatty():\n                new = sys.stdin.buffer.read()\n        except Exception:\n\
+      \            new = b''\n        if not new.strip():\n            print('error: no replacement text on stdin. Pass it\
+      \ with a heredoc:\\n' + usage)\n            return 1\n    nl = new.split(b'\\n') if new else []\n    if nl and nl[-1]\
+      \ == b'':\n        nl = nl[:-1]\n    nl = [l.rstrip(b'\\r') for l in nl]\n    nl, nstrip = strip_numbers(nl, s, e)\n\
+      \    msgs = []\n    if not delete:\n        nl, msgs = drop_overlap(lines, s, e, nl, path)\n    if crlf:\n        nl\
+      \ = [l + b'\\r' for l in nl]\n    old = lines[s - 1:e]\n    b0 = balance(lines)\n    out = lines[:s - 1] + nl + lines[e:]\n\
+      \    b1 = balance(out)\n    data = b'\\n'.join(out) + (b'\\n' if trail else b'')\n    f = open(path, 'wb'); f.write(data);\
+      \ f.close()\n    if nstrip:\n        print('note: removed line-number prefixes (copied from showsrc output) from %d\
+      \ new line(s); the file gets only the code text.' % nstrip)\n    for m in msgs:\n        print(m)\n    print('%s: replaced\
+      \ lines %d-%d (%d old lines) with %d new lines. Removed:' % (path, s, e, len(old), len(nl)))\n    for l in old:\n  \
+      \      print('   - ' + l.decode('utf-8', 'replace').rstrip('\\r'))\n    print('Now (lines %d-%d):' % (max(1, s - 4),\
+      \ s + len(nl) + 3))\n    show(out, s - 4, s + len(nl) + 3, path)\n    if b1 != b0:\n        print('warning: this edit\
+      \ changed the brace/paren balance of the file ({} %+d, () %+d). Check for a missing or extra bracket.' % (b1[0] - b0[0],\
+      \ b1[1] - b0[1]))\n    print('Line numbers below line %d shifted by %+d. Run fixcheck to rebuild and test.' % (e, len(nl)\
+      \ - len(old)))\n    return 0\n\nif __name__ == '__main__':\n    sys.exit(main())\n"
+memory:
+- 'Reading the sanitizer report: buffer overflow (heap/stack/global) -> an index or length used at the crashing line exceeds
+  the buffer; find where that value comes from (usually parsed input) and check it against the real buffer size before it
+  is used. use-after-free / double-free -> compare the ''freed by'' stack with the crashing stack: the object is freed while
+  still referenced; clear the stale pointer after freeing, or avoid the free/use on that path. segfault on a null or small
+  address -> a pointer from a failed allocation, lookup or parse is used without a check. memory leak -> free what was allocated
+  on the early-return/error path. runtime error (integer overflow, bad shift, misaligned or out-of-range value) -> validate
+  the operands before the operation. Fix the project''s code, never the fuzz harness, as close as possible to where the bad
+  value enters.'
+- When rb-build fails, assume your edit caused it and never finish in that state. Read the first error, your git diff and
+  the source lines around the error. Use only names that already exist in that code (variables, struct members, macros, error
+  codes, labels; check them with grep -n) instead of guessing new ones. If repeated edits left the file tangled, restore it
+  with `git checkout -- FILE` and redo the fix as one small, complete edit.

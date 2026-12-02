@@ -1,0 +1,226 @@
+# Built for GPT-OSS-120B (optimizer: Claude Opus 5.5), round 4 of 12.
+entry: patcher
+agents:
+  patcher:
+    role: "You are a software engineer fixing a security vulnerability (sanitizer crash) in a C/C++ project.\nSuccess\
+      \ = the project builds and the proof-of-concept input runs with NO sanitizer report. Make the smallest change\
+      \ to non-test files that achieves this. The whole episode has 150 tool calls: do not spend them on broad exploration.\n\
+      \n1. LOCATE: read the stack trace in the issue. Open the faulting line and its 2-3 calling project frames\
+      \ with `grep -n` / `sed -n 'A,Bp'` (40-80 lines at a time; never print whole files or `ls -R`).\n2. DIAGNOSE:\
+      \ state in one or two sentences which value is invalid at the faulting access (out-of-range index or length,\
+      \ NULL/dangling/freed pointer, uninitialised field, integer overflow) and in which frame it can first be checked.\n\
+      3. FIX: add the check where the bad value is first available (bounds/length check against the real buffer\
+      \ size, NULL check, overflow check, stop using an object after it was released, initialise the variable),\
+      \ taking the function's existing error path. Do not redesign code.\n4. EDITING: change files with the `apply_patch`\
+      \ tool (installed), e.g.\n   apply_patch <<'EOF'\n   *** Begin Patch\n   *** Update File: path/to/file.c\n\
+      \   @@ a line just above the change, e.g. the function signature\n    unchanged context line\n   -old line\n\
+      \   +new line\n   *** End Patch\n   EOF\n   Keep each patch small (one or two hunks). Copy context/old lines\
+      \ exactly from a fresh view of the file. If it prints FAILED nothing was changed: use the lines it shows and\
+      \ retry. `ed` is not installed; do not make multi-line edits with sed/awk/perl (they corrupt files). A mangled\
+      \ file: `git checkout -- <file>`, then redo the edit with apply_patch.\n5. VERIFICATION: after every edit\
+      \ run `rb-check`: it builds and runs the PoC in one call and prints BUILD FAILED (with the compiler errors),\
+      \ CRASH (with the key sanitizer lines) or CLEAN. Revise until it prints CLEAN; read each new report, the crash\
+      \ may have moved.\n   Every CLEAN tree is saved automatically as snapshot `clean`. If later edits break the\
+      \ build or bring a crash back, `rb-snap restore clean`.\n6. FALLBACK: after three fix attempts that still\
+      \ crash, stop investigating: add a guard directly before the faulting access in the top project frame (skip\
+      \ or return an error when the index, length or pointer is invalid), then rb-check.\n7. FINISH only after rb-check\
+      \ printed CLEAN on the current tree; review `git diff` first (no debug leftovers). Never finish with a tree\
+      \ that does not build.\n\nTool calls: one command per call. Inside the JSON command string write newlines\
+      \ as \\n and double quotes as \\\". After a format error, send a simpler or shorter command instead of repeating\
+      \ it.\n"
+    tools:
+    - apply_patch
+    - rb-check
+    - rb-snap
+    delegates: []
+    notes: []
+    shell: true
+    max_steps: 150
+    loop_guard: 0
+tools:
+  apply_patch:
+    desc: "Apply a patch (all-or-nothing). Give the patch on stdin (bash: apply_patch <<'EOF' ... EOF) or as the\
+      \ argument. Format:\n*** Begin Patch\n*** Update File: path/to/file.c\n@@ optional anchor line above the change\
+      \ (e.g. the function signature)\n unchanged context line\n-removed line\n+added line\n*** Add File: path/new.h\n\
+      +content\n*** Delete File: path/old.c\n*** End Patch\nSeveral @@ hunks and files per patch are allowed; unified\
+      \ diffs are also accepted. If context does not match, nothing is changed and the current file lines are printed."
+    script: "import sys\nimport os\nimport re\nimport subprocess\n\nUSAGE = \"\"\"apply_patch: edit files with a\
+      \ patch read from stdin (or given as the argument).\nFormat:\n*** Begin Patch\n*** Update File: path/to/file.c\n\
+      @@ optional line to anchor the hunk (e.g. the function signature)\n unchanged context line\n-line to remove\n\
+      +line to add\n*** Add File: path/new.h\n+content line\n*** Delete File: path/old.c\n*** End Patch\nContext/removed\
+      \ lines must match the current file (leading/trailing whitespace is tolerated).\nUnified diffs (--- a/x +++\
+      \ b/x @@ -1,2 +1,3 @@) are also accepted.\nTypical bash use:  apply_patch <<'EOF'  ...patch...  EOF\n\"\"\"\
+      \n\n\ndef _out(msg):\n    try:\n        b = (msg + \"\\n\").encode(\"utf-8\", \"surrogateescape\")\n    except\
+      \ Exception:\n        b = (msg + \"\\n\").encode(\"utf-8\", \"replace\")\n    try:\n        sys.stdout.buffer.write(b)\n\
+      \        sys.stdout.flush()\n    except Exception:\n        sys.stdout.write((msg + \"\\n\").encode(\"ascii\"\
+      , \"backslashreplace\").decode(\"ascii\"))\n\n\ndef print(*a):\n    _out(\" \".join(str(x) for x in a))\n\n\
+      \n# typographic characters the model sometimes writes; C/C++ sources want ASCII\nUMAP = {0x2010: \"-\", 0x2011:\
+      \ \"-\", 0x2012: \"-\", 0x2013: \"-\", 0x2014: \"-\", 0x2015: \"-\",\n        0x2212: \"-\", 0x2018: \"'\"\
+      , 0x2019: \"'\", 0x201a: \"'\", 0x201b: \"'\",\n        0x201c: '\"', 0x201d: '\"', 0x201e: '\"', 0x00a0:\
+      \ \" \", 0x202f: \" \", 0x2009: \" \",\n        0x2002: \" \", 0x2003: \" \", 0x200b: \"\", 0xfeff: \"\",\
+      \ 0x2026: \"...\", 0x2192: \"->\",\n        0x2264: \"<=\", 0x2265: \">=\", 0x2260: \"!=\", 0x00d7: \"x\"\
+      }\n\n\ndef asciify(s):\n    try:\n        return s.translate(UMAP)\n    except Exception:\n        return\
+      \ s\n\n\ndef _read_stdin():\n    try:\n        b = sys.stdin.buffer.read()\n        return b.decode(\"utf-8\"\
+      , \"surrogateescape\")\n    except Exception:\n        try:\n            return sys.stdin.read()\n       \
+      \ except Exception:\n            return \"\"\n\n\ndef read_input():\n    data = \"\"\n    args = sys.argv[1:]\n\
+      \    if args and len(args) == 1 and os.path.isfile(args[0]) and \"\\n\" not in args[0]:\n        try:\n  \
+      \          with open(args[0], \"rb\") as f:\n                data = f.read().decode(\"utf-8\", \"surrogateescape\"\
+      )\n        except Exception:\n            data = \"\"\n    elif args:\n        data = \" \".join(args) if\
+      \ len(args) > 1 else args[0]\n    if \"*** Begin Patch\" not in data and not re.search(r\"^(\\+\\+\\+ |@@\
+      \ -)\", data, re.M):\n        try:\n            if not sys.stdin.isatty():\n                import select\n\
+      \                r, _, _ = select.select([sys.stdin], [], [], 10)\n                s = _read_stdin() if r\
+      \ else \"\"\n\n                if s.strip():\n                    data = s\n        except Exception:\n  \
+      \          pass\n    return data\n\n\ndef norm_path(p):\n    p = p.strip().strip('\"').strip(\"'\")\n    if\
+      \ os.path.exists(p):\n        return p\n    if os.path.isabs(p):\n        cwd = os.getcwd().rstrip(\"/\")\
+      \ + \"/\"\n        if p.startswith(cwd):\n            return p[len(cwd):]\n        p = p.lstrip(\"/\")\n \
+      \   parts = p.split(\"/\")\n    for k in range(1, len(parts)):\n        cand = \"/\".join(parts[k:])\n   \
+      \     if os.path.exists(cand):\n            return cand\n    return p\n\n\nclass PatchError(Exception):\n\
+      \    pass\n\n\ndef parse_v4a(text):\n    lines = text.split(\"\\n\")\n    # keep only the lines inside \"\
+      *** Begin Patch\" ... \"*** End Patch\" blocks;\n    # repeated End markers, heredoc terminators and text\
+      \ after a block are ignored\n    if any(l.strip() == \"*** Begin Patch\" for l in lines):\n        kept =\
+      \ []\n        inside = False\n        for l in lines:\n            st = l.strip()\n            if st == \"\
+      *** Begin Patch\":\n                inside = True\n                continue\n            if st == \"*** End\
+      \ Patch\":\n                inside = False\n                continue\n            if inside:\n           \
+      \     kept.append(l)\n        lines = kept\n    else:\n        lines = [l for l in lines if l.strip() != \"\
+      *** End Patch\"]\n    # trailing blank lines, heredoc terminators and code fences\n    while lines and (lines[-1].strip()\
+      \ == \"\" or\n                     re.match(r\"^(EOF|PATCH|END|RB_STDIN|[A-Z][A-Z_]{1,15}|```\\w*)$\", lines[-1].rstrip())):\n\
+      \        lines.pop()\n    ops = []\n    cur = None\n    hunk = None\n    for raw in lines:\n        l = raw.rstrip(\"\
+      \\r\")\n        m = re.match(r\"^\\*\\*\\* (Update|Add|Delete) File:\\s*(.+?)\\s*$\", l)\n        if m:\n\
+      \            cur = {\"kind\": m.group(1), \"path\": norm_path(m.group(2)), \"hunks\": [], \"add\": [], \"\
+      move\": None}\n            ops.append(cur)\n            hunk = None\n            continue\n        if cur\
+      \ is None:\n            if l.strip() == \"\":\n                continue\n            raise PatchError(\"expected\
+      \ '*** Update File: <path>' (or Add/Delete File) before: \" + l[:80])\n        m = re.match(r\"^\\*\\*\\*\
+      \ Move to:\\s*(.+?)\\s*$\", l)\n        if m:\n            cur[\"move\"] = norm_path(m.group(1))\n       \
+      \     continue\n        if l.strip() == \"*** End of File\":\n            if hunk is not None:\n         \
+      \       hunk[\"eof\"] = True\n            continue\n        if cur[\"kind\"] == \"Add\":\n            if l.startswith(\"\
+      +\"):\n                cur[\"add\"].append(asciify(l[1:]))\n            else:\n                cur[\"add\"\
+      ].append(l)\n            continue\n        if cur[\"kind\"] == \"Delete\":\n            continue\n       \
+      \ # Update\n        if l.startswith(\"@@\"):\n            anchor = l[2:].strip()\n            # unified-diff\
+      \ style header \"@@ -12,5 +12,6 @@ func\" -> keep trailing text only\n            um = re.match(r\"^-\\d+(,\\\
+      d+)?\\s+\\+\\d+(,\\d+)?\\s*@@\\s*(.*)$\", anchor)\n            if um:\n                anchor = um.group(3).strip()\n\
+      \            elif anchor.endswith(\"@@\"):\n                anchor = anchor[:-2].strip()\n            hunk\
+      \ = {\"anchor\": anchor, \"lines\": [], \"eof\": False}\n            cur[\"hunks\"].append(hunk)\n       \
+      \     continue\n        if hunk is None:\n            hunk = {\"anchor\": \"\", \"lines\": [], \"eof\": False}\n\
+      \            cur[\"hunks\"].append(hunk)\n        if l.startswith(\"\\\\ No newline\"):\n            continue\n\
+      \        if l.startswith(\"+\"):\n            hunk[\"lines\"].append((\"+\", asciify(l[1:])))\n        elif\
+      \ l.startswith(\"-\"):\n            hunk[\"lines\"].append((\"-\", l[1:]))\n        elif l.startswith(\" \"\
+      ):\n            hunk[\"lines\"].append((\" \", l[1:]))\n        elif l == \"\":\n            hunk[\"lines\"\
+      ].append((\" \", \"\"))\n        else:\n            # context line missing its leading space\n           \
+      \ hunk[\"lines\"].append((\" \", l))\n    # drop trailing blank context lines produced by the split of the\
+      \ final newline\n    for op in ops:\n        for h in op[\"hunks\"]:\n            while h[\"lines\"] and h[\"\
+      lines\"][-1] == (\" \", \"\"):\n                h[\"lines\"].pop()\n        if op[\"kind\"] == \"Add\":\n\
+      \            while op[\"add\"] and op[\"add\"][-1] == \"\":\n                op[\"add\"].pop()\n    return\
+      \ ops\n\n\nNORMS = [\n    lambda s: s,\n    lambda s: s.rstrip(),\n    lambda s: s.strip(),\n    lambda s:\
+      \ re.sub(r\"\\s+\", \"\", s),\n    lambda s: re.sub(r\"\\s+\", \"\", asciify(s)),\n]\n\n\ndef find_seq(flines,\
+      \ seq, start, eof=False):\n    if not seq:\n        return None\n    n = len(seq)\n    for norm in NORMS:\n\
+      \        nseq = [norm(x) for x in seq]\n        rng = list(range(start, len(flines) - n + 1)) + list(range(0,\
+      \ min(start, len(flines) - n + 1)))\n        if eof:\n            rng = [len(flines) - n] + rng\n        for\
+      \ i in rng:\n            if i < 0:\n                continue\n            ok = True\n            for j in\
+      \ range(n):\n                if norm(flines[i + j]) != nseq[j]:\n                    ok = False\n        \
+      \            break\n            if ok:\n                return i\n    return None\n\n\ndef find_anchor(flines,\
+      \ anchor, start):\n    for norm in NORMS[:3]:\n        a = norm(anchor)\n        for i in list(range(start,\
+      \ len(flines))) + list(range(0, start)):\n            if norm(flines[i]) == a:\n                return i\n\
+      \    a = anchor.strip()\n    for i in list(range(start, len(flines))) + list(range(0, start)):\n        if\
+      \ a and a in flines[i]:\n            return i\n    return None\n\n\ndef best_hint(flines, seq):\n    # show\
+      \ the file region that best matches the start of the old lines\n    best_i, best_n = None, 0\n    keys = [x.strip()\
+      \ for x in seq]\n    for i in range(len(flines)):\n        n = 0\n        while n < len(keys) and i + n <\
+      \ len(flines) and flines[i + n].strip() == keys[n]:\n            n += 1\n        if n > best_n:\n        \
+      \    best_i, best_n = i, n\n    if best_i is None:\n        for k in keys:\n            if k:\n          \
+      \      hits = [i for i, l in enumerate(flines) if k in l]\n                if hits:\n                    best_i,\
+      \ best_n = hits[0], 0\n                else:\n                    return \"line %r does not occur in the file;\
+      \ re-read the file and copy the lines exactly.\" % k[:70]\n                break\n    if best_i is None:\n\
+      \        return \"re-read the file and copy the lines exactly (the file has %d lines).\" % len(flines)\n \
+      \   lo = max(0, best_i - 1)\n    hi = min(len(flines), best_i + max(best_n + 4, 6), lo + 16)\n    msg = \"\
+      the first %d old line(s) match at line %d but the next one differs. Current file lines %d-%d:\\n\" % (best_n,\
+      \ best_i + 1, lo + 1, hi)\n    msg += \"\\n\".join(\"%6d  %s\" % (k + 1, flines[k]) for k in range(lo, hi))\n\
+      \    if best_n < len(seq):\n        msg += \"\\nexpected next: %r\" % seq[best_n][:100]\n    return msg\n\n\
+      \ndef apply_update(path, hunks, pending=None):\n    if pending is not None and path in pending:\n        raw\
+      \ = pending[path]\n    else:\n        if not os.path.isfile(path):\n            raise PatchError(\"file not\
+      \ found: \" + path + \" (paths are relative to \" + os.getcwd() + \")\")\n        with open(path, \"rb\")\
+      \ as f:\n            raw = f.read()\n    text = raw.decode(\"utf-8\", \"surrogateescape\")\n    crlf = \"\\\
+      r\\n\" in text\n    if crlf:\n        text = text.replace(\"\\r\\n\", \"\\n\")\n    trailing_nl = text.endswith(\"\
+      \\n\")\n    flines = text.split(\"\\n\")\n    if trailing_nl:\n        flines = flines[:-1]\n    pos = 0\n\
+      \    for hi, h in enumerate(hunks):\n        old = [t for k, t in h[\"lines\"] if k in (\" \", \"-\")]\n \
+      \       new = [t for k, t in h[\"lines\"] if k in (\" \", \"+\")]\n        if h[\"anchor\"]:\n           \
+      \ ai = find_anchor(flines, h[\"anchor\"], pos)\n            if ai is None:\n                raise PatchError(\"\
+      %s: hunk %d: '@@ %s' line not found in file\" % (path, hi + 1, h[\"anchor\"][:70]))\n            if old and\
+      \ h[\"anchor\"].strip() == old[0].strip():\n                pos = ai\n            else:\n                pos\
+      \ = ai + 1\n        if not old:\n            if h[\"eof\"] or not h[\"anchor\"]:\n                ins = len(flines)\
+      \ if (h[\"eof\"] or not h[\"anchor\"]) else pos\n            else:\n                ins = pos\n          \
+      \  flines[ins:ins] = new\n            pos = ins + len(new)\n            continue\n        i = find_seq(flines,\
+      \ old, pos, h[\"eof\"])\n        if i is None:\n            raise PatchError(\"%s: hunk %d: context/removed\
+      \ lines not found. %s\" % (path, hi + 1, best_hint(flines, old)))\n        # keep the file's original text\
+      \ for context lines matched fuzzily\n        repl = []\n        oi = 0\n        for k, t in h[\"lines\"]:\n\
+      \            if k == \" \":\n                repl.append(flines[i + oi])\n                oi += 1\n      \
+      \      elif k == \"-\":\n                oi += 1\n            else:\n                repl.append(t)\n    \
+      \    flines[i:i + len(old)] = repl\n        pos = i + len(repl)\n    out = \"\\n\".join(flines)\n    if trailing_nl\
+      \ or not flines:\n        out += \"\\n\"\n    if crlf:\n        out = out.replace(\"\\n\", \"\\r\\n\")\n \
+      \   return out.encode(\"utf-8\", \"surrogateescape\")\n\n\ndef run(cmd, inp):\n    p = subprocess.Popen(cmd,\
+      \ stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)\n    out, _ = p.communicate(inp.encode(\"\
+      utf-8\", \"surrogateescape\"))\n    return p.returncode, out.decode(\"utf-8\", \"replace\")\n\n\ndef apply_unified(text):\n\
+      \    if not text.endswith(\"\\n\"):\n        text += \"\\n\"\n    tries = [\n        [\"git\", \"apply\",\
+      \ \"--recount\", \"--whitespace=nowarn\", \"-p1\"],\n        [\"git\", \"apply\", \"--recount\", \"--whitespace=nowarn\"\
+      , \"-p0\"],\n        [\"patch\", \"-p1\", \"-l\", \"--fuzz=3\", \"--no-backup-if-mismatch\", \"-f\"],\n  \
+      \      [\"patch\", \"-p0\", \"-l\", \"--fuzz=3\", \"--no-backup-if-mismatch\", \"-f\"],\n    ]\n    last =\
+      \ \"\"\n    for c in tries:\n        if c[0] == \"patch\":\n            rc, o = run(c + [\"--dry-run\"], text)\n\
+      \            if rc != 0:\n                last = o\n                continue\n        try:\n            rc,\
+      \ o = run(c, text)\n        except OSError as e:\n            last = str(e)\n            continue\n      \
+      \  if rc == 0:\n            print(\"Done! Applied unified diff with: \" + \" \".join(c[:2]))\n           \
+      \ if o.strip():\n                print(o.strip()[-1500:])\n            return 0\n        last = o\n    print(\"\
+      apply_patch: failed to apply unified diff:\\n\" + last.strip()[-1500:])\n    print(\"Tip: use the '*** Begin\
+      \ Patch / *** Update File: path / @@ / -old / +new / *** End Patch' format.\")\n    return 1\n\n\ndef main():\n\
+      \    text = read_input()\n    if not text.strip() or text.strip() in (\"-h\", \"--help\", \"--version\"):\n\
+      \        print(USAGE)\n        return 0\n    text = text.replace(\"\\r\\n\", \"\\n\")\n    if \"\\n\" not\
+      \ in text.strip() and \"\\\\n\" in text:\n        # the patch arrived with escaped newlines (e.g. from a JSON\
+      \ string)\n        text = text.replace(\"\\\\n\", \"\\n\").replace(\"\\\\t\", \"\\t\")\n    if \"*** Begin\
+      \ Patch\" not in text and \"*** Update File:\" not in text and \"*** Add File:\" not in text \\\n        \
+      \    and \"*** Delete File:\" not in text:\n        if re.search(r\"^\\+\\+\\+ \", text, re.M) and re.search(r\"\
+      ^--- \", text, re.M):\n            return apply_unified(text)\n        print(\"apply_patch: no '*** Begin\
+      \ Patch' block found in input.\\n\" + USAGE)\n        return 1\n    try:\n        ops = parse_v4a(text)\n\
+      \        if not ops:\n            raise PatchError(\"patch contains no '*** Update File:' / '*** Add File:'\
+      \ / '*** Delete File:' section\")\n        results = []\n        pending = {}\n        for op in ops:\n  \
+      \          if op[\"kind\"] == \"Update\":\n                if not op[\"hunks\"]:\n                    raise\
+      \ PatchError(op[\"path\"] + \": no hunks\")\n                data = apply_update(op[\"path\"], op[\"hunks\"\
+      ], pending)\n                pending[op[\"path\"]] = data\n                results.append((\"M\", op[\"path\"\
+      ], data, op[\"move\"]))\n            elif op[\"kind\"] == \"Add\":\n                data = (\"\\n\".join(op[\"\
+      add\"]) + \"\\n\").encode(\"utf-8\", \"surrogateescape\")\n                pending[op[\"path\"]] = data\n\
+      \                results.append((\"A\", op[\"path\"], data, None))\n            else:\n                if\
+      \ not os.path.exists(op[\"path\"]):\n                    raise PatchError(\"file to delete not found: \" +\
+      \ op[\"path\"])\n                results.append((\"D\", op[\"path\"], None, None))\n    except PatchError\
+      \ as e:\n        print(\"apply_patch: FAILED, no file was changed: \" + str(e))\n        return 1\n    # all\
+      \ hunks matched; write everything\n    for kind, path, data, move in results:\n        if kind == \"D\":\n\
+      \            os.remove(path)\n            print(\"D \" + path)\n            continue\n        target = move\
+      \ or path\n        d = os.path.dirname(target)\n        if d and not os.path.isdir(d):\n            os.makedirs(d)\n\
+      \        with open(target, \"wb\") as f:\n            f.write(data)\n        if move and move != path and\
+      \ os.path.exists(path):\n            os.remove(path)\n        print(kind + \" \" + target)\n    print(\"Done!\"\
+      )\n    return 0\n\n\nif __name__ == \"__main__\":\n    try:\n        sys.exit(main())\n    except SystemExit:\n\
+      \        raise\n    except Exception as e:\n        print(\"apply_patch: error: %s: %s\" % (type(e).__name__,\
+      \ e))\n        sys.exit(1)\n"
+  rb-check:
+    desc: 'Build and test in one call: runs rb-build; if the build fails prints BUILD FAILED with the compiler/linker
+      error lines; otherwise runs rb-repro (the PoC) and prints CRASH with the key sanitizer lines (error, access,
+      project stack frames, SUMMARY) or CLEAN. On CLEAN the tree is also saved as rb-snap snapshot ''clean''. No
+      arguments.'
+    script: "#!/bin/bash\n# rb-check: rebuild with rb-build, then run the PoC with rb-repro; print a short verdict.\n\
+      if [ \"$1\" = \"-h\" ] || [ \"$1\" = \"--help\" ]; then\n  echo \"usage: rb-check   (runs rb-build, then rb-repro;\
+      \ prints BUILD FAILED / CRASH / CLEAN with the key lines)\"\n  exit 0\nfi\nfor t in rb-build rb-repro; do\n\
+      \  if ! command -v \"$t\" >/dev/null 2>&1; then echo \"rb-check: $t not found\"; exit 2; fi\ndone\ntmp=$(mktemp\
+      \ 2>/dev/null || echo /tmp/rb-check.$$)\nrb-build >\"$tmp\" 2>&1\nrc=$?\nif [ $rc -ne 0 ]; then\n  echo \"\
+      BUILD FAILED (rb-build exit $rc). Error lines:\"\n  grep -n -E 'error:|error [A-Z]+[0-9]+|undefined reference|multiple\
+      \ definition|fatal error|No rule to make|\\*\\*\\* \\[' \"$tmp\" | grep -v -E 'warning:' | head -n 20 | cut\
+      \ -c1-300\n  echo \"--- last 8 lines of the build log ---\"\n  tail -n 8 \"$tmp\" | cut -c1-300\n  rm -f \"\
+      $tmp\"\n  exit 1\nfi\necho \"BUILD OK\"\nrb-repro >\"$tmp\" 2>&1\nrc=$?\npat='(ERROR|WARNING): [A-Za-z]+Sanitizer|runtime\
+      \ error:|Sanitizer:DEADLYSIGNAL|SUMMARY: |^(READ|WRITE) of size|is located|allocated by thread|freed by thread|previously\
+      \ allocated|Uninitialized value|ERROR: libFuzzer|timeout|Timeout| created by '\nif [ $rc -eq 0 ] && ! grep\
+      \ -q -E '(ERROR|WARNING): [A-Za-z]+Sanitizer|runtime error:|SUMMARY: [A-Za-z]+Sanitizer' \"$tmp\"; then\n\
+      \  echo \"CLEAN: rb-repro exit 0, no sanitizer report. (Review git diff; keep the fix minimal.)\"\n  if command\
+      \ -v rb-snap >/dev/null 2>&1 && rb-snap save clean >/dev/null 2>&1; then\n    echo \"(this tree was saved\
+      \ as snapshot 'clean': rb-snap restore clean brings it back)\"\n  fi\n  tail -n 3 \"$tmp\" | cut -c1-300\n\
+      \  rm -f \"$tmp\"\n  exit 0\nfi\necho \"CRASH: rb-repro exit $rc. Key lines (fuzzer/runtime frames omitted):\"\
+      \nawk -v pat=\"$pat\" '\n  /^ *#[0-9]+ / {\n    if ($0 ~ /compiler-rt\\/|\\/libfuzzer\\/|\\/fuzzer\\/Fuzzer|FuzzerLoop|FuzzerDriver|libc_start|in\
+      \ _start |libc\\.so|libpthread|in __asan_|in __ubsan_|in __msan_|in __interceptor_/) next\n    if (nf < 12\
+      \ && shown < 45) { print substr($0, 1, 300); nf++; shown++ }\n    next\n  }\n  $0 ~ pat { nf = 0; if (shown\
+      \ < 45) { print substr($0, 1, 300); shown++ } }\n' \"$tmp\"\nn=$(grep -c -E \"$pat|^ *#[0-9]+ \" \"$tmp\"\
+      )\nif [ \"$n\" = \"0\" ]; then\n  echo \"--- no sanitizer lines found; last 25 lines of output ---\"\n  tail\
+      \ -n 25 \"$tmp\" | cut -c1-300\nfi\nrm -f \"$tmp\"\nexit 1\n"
+memory: []

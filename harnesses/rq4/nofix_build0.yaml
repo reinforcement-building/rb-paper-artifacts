@@ -1,0 +1,114 @@
+# RQ4: built for Gemma-4-E4B without the developer fixes in the optimizer's traces, seed 0.
+entry: patcher
+agents:
+  patcher:
+    role: "You are a software engineer fixing a security vulnerability (a sanitizer crash) in a C/C++ repository.\n\
+      Make the minimal change to non-test source files so the crash described in the issue no longer happens.\n\
+      Your working directory is the repository root; a stack-trace path like /src/<project>/<dir>/<name> is the\n\
+      file <dir>/<name> here. rb-show accepts stack-trace paths directly.\n\nTools (run them in your bash block):\n\
+      - rb-show FILE LINE (or FILE:LINE, or FILE START END): numbered source lines.\n- rb-check: builds and runs\
+      \ the PoC; prints 'verdict: build failed' (+ compiler errors), 'verdict: still\n  crashes' (+ top frames)\
+      \ or 'verdict: no crash'.\n\nSteps:\n1. Read the sanitizer report. rb-show the crash line and the caller frames.\
+      \ Read the real code before\n   deciding; never guess what a line contains.\n2. Find the root cause: which\
+      \ length, index, pointer or count is wrong or unchecked, and where it comes from.\n   Fix it with a check\
+      \ (bounds, length, NULL, overflow) that uses the function's existing error path; if you\n   return early,\
+      \ release what the function already allocated (a leak report also counts as a crash).\n3. For a multi-line\
+      \ edit write a small python3 script that replaces an exact block and asserts it was found\n   (multi-line\
+      \ sed breaks shell quoting; sed often matches nothing and still exits 0). After every edit run\n   `git diff`\
+      \ and confirm the change is really there and well-formed.\n4. Run rb-check. Build failed: fix the listed errors.\
+      \ Still crashes: read the new top frames and revise.\n5. Finish only when rb-check prints 'verdict: no crash'.\
+      \ You have 150 steps; 40 or more is normal. Never\n   finish with a build failure or a crash still reported,\
+      \ and never claim a verification you did not see.\n6. If the tree is broken or 3 different fixes still crash,\
+      \ call restart(note) instead of finishing: the tree\n   is reset and you start fresh with your note. Put in\
+      \ the note (short): crash location, root cause found,\n   what was tried and why it failed.\nEach reply: short\
+      \ reasoning, then exactly one ```bash code block.\n"
+    tools:
+    - rb-show
+    - rb-check
+    delegates: []
+    notes: []
+    shell: true
+    max_steps: 150
+    loop_guard: 3
+tools:
+  rb-show:
+    desc: 'rb-show FILE LINE | FILE:LINE | FILE START END: prints numbered source lines (25 around LINE). Accepts
+      absolute paths or paths from stack frames and finds the file in the repo.'
+    script: "import os, sys, subprocess\n\nUSAGE = \"\"\"usage: rb-show FILE [LINE | START END]   (FILE may be FILE:LINE,\
+      \ e.g. from a stack frame)\nPrints numbered source lines (default: 25 lines around LINE).\"\"\"\n\ndef resolve(path):\n\
+      \    if os.path.isfile(path):\n        return path\n    parts = path.replace('\\\\', '/').split('/')\n   \
+      \ for i in range(1, len(parts)):\n        cand = '/'.join(parts[i:])\n        if cand and os.path.isfile(cand):\n\
+      \            return cand\n    base = parts[-1]\n    if not base:\n        return None\n    try:\n        out\
+      \ = subprocess.check_output(['git', 'ls-files'], stderr=subprocess.STDOUT).decode('utf-8', 'replace')\n  \
+      \      files = out.splitlines()\n    except Exception:\n        files = []\n        for root, dirs, fs in\
+      \ os.walk('.'):\n            dirs[:] = [d for d in dirs if not d.startswith('.')]\n            for f in fs:\n\
+      \                files.append(os.path.join(root, f)[2:])\n    hits = [f for f in files if f == base or f.endswith('/'\
+      \ + base)]\n    if not hits:\n        return None\n    tail = '/'.join(parts[-3:])\n    best = [h for h in\
+      \ hits if h.endswith(tail)] or hits\n    best.sort(key=len)\n    if len(best) > 1:\n        sys.stderr.write('note:\
+      \ several matches, showing %s (others: %s)\\n' % (best[0], ', '.join(best[1:6])))\n    return best[0]\n\n\
+      def main():\n    args = sys.argv[1:]\n    if len(args) == 1 and ' ' in args[0].strip():\n        args = args[0].split()\n\
+      \    if not args or args[0] in ('-h', '--help'):\n        print(USAGE)\n        return 0\n    path = args[0]\n\
+      \    nums = []\n    if ':' in path and not os.path.isfile(path):\n        bits = path.split(':')\n       \
+      \ path = bits[0]\n        for b in bits[1:2]:\n            if b.isdigit():\n                nums.append(int(b))\n\
+      \    for a in args[1:]:\n        a = a.replace(',', ' ').replace('-', ' ')\n        for x in a.split():\n\
+      \            if x.isdigit():\n                nums.append(int(x))\n    real = resolve(path)\n    if real is\
+      \ None:\n        print('rb-show: file not found: %s (searched relative to %s)' % (path, os.getcwd()))\n  \
+      \      return 1\n    with open(real, 'rb') as fh:\n        lines = fh.read().decode('utf-8', 'replace').split('\\\
+      n')\n    if lines and lines[-1] == '':\n        lines.pop()\n    n = len(lines)\n    if len(nums) >= 2:\n\
+      \        start, end = min(nums[0], nums[1]), max(nums[0], nums[1])\n    elif len(nums) == 1:\n        start,\
+      \ end = nums[0] - 12, nums[0] + 12\n    else:\n        start, end = 1, 60\n    if start > n:\n        start,\
+      \ end = n - 24, n\n    start = max(1, start)\n    end = min(n, end)\n    if end - start > 250:\n        end\
+      \ = start + 250\n    print('== %s (lines %d-%d of %d)' % (real, start, end, n))\n    mark = nums[0] if len(nums)\
+      \ == 1 else -1\n    for i in range(start, end + 1):\n        print('%s%6d| %s' % ('>' if i == mark else '\
+      \ ', i, lines[i - 1].expandtabs(8)))\n    if start > end:\n        print('(no lines in that range; file has\
+      \ %d lines)' % n)\n    return 0\n\nif __name__ == '__main__':\n    sys.exit(main())\n"
+  rb-check:
+    desc: 'rb-check: runs rb-build and, if it succeeds, rb-repro; prints one verdict line: ''verdict: build failed''
+      with the compiler errors, ''verdict: still crashes'' with the sanitizer error and top stack frames, or ''verdict:
+      no crash''. No arguments. Always exits 0: read the verdict line.'
+    script: "import os, sys, subprocess, re\n\ndef run(cmd, log):\n    with open(log, 'wb') as fh:\n        try:\n\
+      \            p = subprocess.Popen(cmd, shell=True, stdout=fh, stderr=subprocess.STDOUT)\n            rc =\
+      \ p.wait()\n        except Exception as e:\n            fh.write(str(e).encode()); rc = 127\n    with open(log,\
+      \ 'rb') as fh:\n        return rc, fh.read().decode('utf-8', 'replace').splitlines()\n\ndef build_errors(lines):\n\
+      \    pat = re.compile(r'(error:|error [A-Z]+[0-9]+|undefined reference|No rule to make target|cannot find\
+      \ -l|ld: |Error [0-9]+$|CMake Error|command not found)', re.I)\n    noise = re.compile(r'(-Werror|-ferror-limit|errors?\
+      \ generated|warning:)')\n    out = []; seen = set(); i = 0\n    while i < len(lines) and len(out) < 30:\n\
+      \        l = lines[i]\n        if pat.search(l) and not noise.search(l) and l not in seen:\n            seen.add(l)\n\
+      \            out.append(l[:300])\n            if 'error:' in l:\n                for extra in lines[i + 1:i\
+      \ + 3]:\n                    if not pat.search(extra):\n                        out.append('    ' + extra[:300])\n\
+      \        i += 1\n    return out\n\nfirst_crash_file = '/tmp/rb-check-first-crash.txt'\n\ndef main():\n   \
+      \ args = ' '.join(sys.argv[1:]).strip()\n    if args in ('-h', '--help'):\n        print('usage: rb-check\
+      \   (runs rb-build, then rb-repro; prints a short verdict: build failed / still crashes / no crash)')\n  \
+      \      return 0\n    print('rb-check: building and running the PoC (this can take a few minutes)...')\n  \
+      \  sys.stdout.flush()\n    blog = '/tmp/rb-check-build.log'; rlog = '/tmp/rb-check-repro.log'\n    rc, lines\
+      \ = run('rb-build', blog)\n    if rc != 0:\n        if rc == 124:\n            print('verdict: build timed\
+      \ out (rb-build exit 124). Run rb-build directly to see its output.')\n            return 0\n        print('verdict:\
+      \ build failed (rb-build exit %d). Compiler errors (full log: %s):' % (rc, blog))\n        errs = build_errors(lines)\n\
+      \        if not errs:\n            errs = [l[:300] for l in lines[-25:]]\n        for l in errs:\n       \
+      \     print(l)\n        print('Fix these errors (rb-show FILE LINE to see the code), then run rb-check again.')\n\
+      \        return 0\n    rc, lines = run('rb-repro', rlog)\n    sanit = re.compile(r'(error: [a-z]+sanitizer|runtime\
+      \ error:|summary: [a-z]+sanitizer|sanitizer:deadlysignal|error: libfuzzer)', re.I)\n    hit = [i for i, l\
+      \ in enumerate(lines) if sanit.search(l)]\n    if not hit and rc == 0:\n        print('verdict: no crash.\
+      \ The build succeeded and the PoC ran without a sanitizer report (rb-repro exit 0).')\n        print('Review\
+      \ the diff below (minimal, no debug code), then finish.')\n        try:\n            print(subprocess.check_output('git\
+      \ diff --stat', shell=True).decode('utf-8', 'replace'))\n        except Exception:\n            pass\n   \
+      \     return 0\n    print('verdict: still crashes (rb-repro exit %d; full log: %s):' % (rc, rlog))\n    shown\
+      \ = 0\n    if hit:\n        first = hit[0]\n        for l in lines[first:first + 4]:\n            if not re.match(r'\\\
+      s*#\\d+ ', l):\n                print(l[:300])\n        frames = [l for l in lines[first:] if re.match(r'\\\
+      s*#\\d+ ', l)]\n        for l in frames[:12]:\n            print(l[:300])\n        for l in lines:\n     \
+      \       if l.lower().startswith('summary:'):\n                print(l[:300])\n                break\n    else:\n\
+      \        for l in lines[-20:]:\n            print(l[:300])\n    top = ''\n    for l in lines:\n        if\
+      \ re.match(r'\\s*#\\d+ ', l) and 'compiler-rt' not in l and 'llvm-project' not in l:\n            m = re.search(r'\
+      \ in (\\S+) (\\S+?):\\d+', l)\n            if m:\n                top = '%s in %s' % (m.group(1), os.path.basename(m.group(2)))\n\
+      \                break\n    first = ''\n    try:\n        if os.path.exists(first_crash_file):\n         \
+      \   first = open(first_crash_file).read().strip()\n        elif top:\n            open(first_crash_file, 'w').write(top)\n\
+      \    except Exception:\n        pass\n    if top and first and top == first:\n        print('Top project frame\
+      \ (%s) is the same as in the first crash: the crashing path is not fixed yet.' % top)\n    elif top and first:\n\
+      \        print('Top project frame moved to %s (first crash: %s). A new location can mean a second bug on the\
+      \ same path.' % (top, first))\n    else:\n        print('Compare the top frames with the original report:\
+      \ same location means the fix is not on the crashing path yet.')\n    print('Do not finish now: revise the\
+      \ fix and run rb-check again.')\n    return 0\n\nif __name__ == '__main__':\n    try:\n        main()\n  \
+      \  except Exception as e:\n        print('rb-check internal error: %s. Run rb-build and rb-repro directly.'\
+      \ % e)\n    sys.exit(0)\n"
+memory: []
+restarts: 2
