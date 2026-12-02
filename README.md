@@ -9,7 +9,7 @@ install it first.
 harnesses/   base.yaml and the harness built for each model; rq4/ ablations and builds without developer fixes,
              rq5/ harnesses built by other optimizers
 scripts/     build.sh, evaluate.sh, tables.py
-results/     graded evaluation episodes and build ledgers
+results/     graded evaluation episodes and build ledgers, by research question (see results/README.md)
 data/        task lists: evaluation sets and the gate of each model
 ```
 

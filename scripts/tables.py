@@ -10,8 +10,7 @@ import glob, gzip, json, os, re
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-IDS = {b: set(open(f"{ROOT}/data/{p}.txt").read().split()) for b, p in
-       (("cve", "cve200"), ("e2e", "e2e41"), ("pb", "pb53"), ("e2e46", "e2e46"))}
+IDS = {b: set(open(f"{ROOT}/data/{b}.txt").read().split()) for b in ("cve200", "e2e41", "e2e46", "pb53")}
 
 
 def real_fix(patch):
@@ -19,7 +18,7 @@ def real_fix(patch):
     return any(not re.search(r"test|fuzz", f, re.I) for f in files)
 
 
-def arm(pattern, bench="cve", full=False, strict=False):
+def arm(pattern, bench="cve200", full=False, strict=False):
     """{task: mean outcome over the passes that graded it}"""
     files = sorted(glob.glob(f"{ROOT}/results/{pattern}"))
     assert files, pattern
@@ -51,47 +50,42 @@ def row(label, built, base):
     print(f"  {label:42} {rate(base):5.1f} -> {rate(built):5.1f}   {diff(built, base)}")
 
 
-print("Table II: repair rate (%) on SEC-bench / CyberGym-E2E / PatchBench")
-for ex, name in (("31b", "Gemma-4-31B"), ("e4b", "Gemma-4-E4B")):
-    print(f" {name}")
-    for m in ("vanilla", "evorepair", "contrafix", "rlvr", "weight_edit", "rb"):
-        print(f"  {m:12}" + "".join(f"{rate(arm(f'main/{ex}/{m}/{b}_s*.jsonl.gz', b, m == 'evorepair')):8.1f}" for b in ("cve", "e2e", "pb")))
-    print("  RB - vanilla" + "".join(f"  {b}: " + diff(arm(f"main/{ex}/rb/{b}_s*.jsonl.gz", b),
-                                                      arm(f"main/{ex}/vanilla/{b}_s*.jsonl.gz", b)) for b in ("cve", "e2e", "pb")))
-print(" GPT-OSS-120B (CyberGym-E2E on 46 tasks; E2E and PatchBench verdicts are strict)")
-oss = {m: [arm(f"main/oss/{m}/{b}_s*.jsonl.gz", b) for b in ("cve", "e2e46", "pb")] for m in ("vanilla", "rb")}
-for m in ("vanilla", "rb"):
-    print(f"  {m:12}" + "".join(f"{rate(a):8.1f}" for a in oss[m]))
-print("  RB - vanilla" + "".join(f"  {b}: " + diff(r, v) for b, r, v in zip(("cve", "e2e", "pb"), oss["rb"], oss["vanilla"])))
+print("RQ1: success rate (%) on SEC-bench / CyberGym-E2E / PatchBench")
+for model in ("gemma-4-31b", "gemma-4-e4b", "gpt-oss-120b"):
+    e2e = "e2e46" if model == "gpt-oss-120b" else "e2e41"
+    benches = ("cve200", e2e, "pb53")
+    methods = ("base", "rb") if model == "gpt-oss-120b" else ("base", "evorepair", "contrafix", "rlvr", "wsp", "rb")
+    res = {m: [arm(f"rq1/{model}/{m}/{b}_pass*.jsonl.gz", b, m == "evorepair") for b in benches] for m in methods}
+    print(f" {model} (CyberGym-E2E: {e2e})")
+    for m in methods:
+        print(f"  {m:12}" + "".join(f"{rate(a):8.1f}" for a in res[m]))
+    print("  RB - base   " + "".join(f"  {f}: {diff(r, b)}" for f, r, b in zip(benches, res["rb"], res["base"])))
 
-print("\nTable VI: harnesses built with open-weight optimizers (SEC-bench, vanilla -> RB, difference)")
-O = "open_optimizers"
-row("Gemma-4-31B <- Muse-Glimmer-30B", arm(f"{O}/gemma31b_rb_glimmeropt_s*.jsonl.gz"), arm(f"{O}/gemma31b_vanilla_s*.jsonl.gz"))
-row("Gemma-4-31B <- Gemma-4-31B", arm(f"{O}/gemma31b_rb_selfopt_s*.jsonl.gz"), arm(f"{O}/gemma31b_vanilla_s*.jsonl.gz"))
-row("GPT-OSS-120B <- Muse-Glimmer-30B", arm(f"{O}/gptoss120b_rb_glimmeropt_s*.jsonl.gz"), arm(f"{O}/gptoss120b_vanilla_s*.jsonl.gz"))
-row("Muse-Glimmer-30B <- Muse-Glimmer-30B", arm(f"{O}/glimmer30b_rb_glimmeropt_s*.jsonl.gz"), arm(f"{O}/glimmer30b_vanilla_s*.jsonl.gz"))
-row("CyberGym-E2E, Gemma-4-31B <- Muse-Glimmer-30B", arm(f"{O}/e2e46/gemma31b_rb_glimmeropt_s*.jsonl.gz", "e2e46", True, True),
-    arm(f"{O}/e2e46/gemma31b_vanilla_s*.jsonl.gz", "e2e46", True, True))
-row("PatchBench, Gemma-4-31B <- Muse-Glimmer-30B", arm(f"{O}/patchbench53/gemma31b_rb_glimmeropt_s*.jsonl.gz", "pb", True, True),
-    arm(f"{O}/patchbench53/gemma31b_vanilla_s*.jsonl.gz", "pb", True, True))
-row("RLVR -> RB (Gemma-4-31B, Muse-Glimmer-30B)", arm(f"{O}/vs_rlvr/gemma31b_rb_glimmeropt_s*.jsonl.gz"),
-    arm("main/31b/rlvr/cve_s*.jsonl.gz"))
+print("\nRQ5: harnesses built with other optimizers (base -> RB, difference)")
+for model, opt in (("gemma-4-31b", "muse-glimmer-30b"), ("gemma-4-31b", "gemma-4-31b"),
+                   ("gpt-oss-120b", "muse-glimmer-30b"), ("muse-glimmer-30b", "muse-glimmer-30b")):
+    row(f"{model} by {opt}", arm(f"rq5/{model}/by_{opt}/cve200_pass*.jsonl.gz"), arm(f"rq5/{model}/base/cve200_pass*.jsonl.gz"))
+for b in ("e2e46", "pb53"):
+    row(f"{b}: gemma-4-31b by muse-glimmer-30b", arm(f"rq5/gemma-4-31b/by_muse-glimmer-30b/{b}_pass*.jsonl.gz", b, True, True),
+        arm(f"rq5/gemma-4-31b/base/{b}_pass*.jsonl.gz", b, True, True))
 
-print("\nTransfer: a built harness run by another model (SEC-bench, vanilla -> harness, difference)")
-g31, e4b = arm("main/31b/vanilla/cve_s*.jsonl.gz"), arm("main/e4b/vanilla/cve_s*.jsonl.gz")
-nemo, oss = arm("transfer/nemotron_vanilla_s*.jsonl.gz"), arm(f"{O}/gptoss120b_vanilla_s*.jsonl.gz")
-row("Gemma-4-31B <- own harness", arm("main/31b/rb/cve_s*.jsonl.gz"), g31)
-row("Gemma-4-31B <- Muse-Glimmer-30B harness", arm("transfer/gemma31b_x_glimmer_harness_s*.jsonl.gz"), g31)
-row("Gemma-4-E4B <- own harness", arm("main/e4b/rb/cve_s*.jsonl.gz"), e4b)
-row("GPT-OSS-120B <- Muse-Glimmer-30B harness", arm("transfer/gptoss120b_x_glimmer_harness_s*.jsonl.gz"), oss)
-row("Nemotron-3.5 <- Gemma-4-31B harness", arm("transfer/nemotron_x_gemma31b_harness_s*.jsonl.gz"), nemo)
-row("Nemotron-3.5 <- Gemma-4-E4B harness", arm("transfer/nemotron_x_e4b_harness_s*.jsonl.gz"), nemo)
+print("\nRQ6: a harness built for one model, run by another (SEC-bench, base -> harness, difference)")
+base = {"gemma-4-31b": arm("rq1/gemma-4-31b/base/cve200_pass*.jsonl.gz"),
+        "gemma-4-e4b": arm("rq1/gemma-4-e4b/base/cve200_pass*.jsonl.gz"),
+        "gpt-oss-120b": arm("rq5/gpt-oss-120b/base/cve200_pass*.jsonl.gz"),
+        "nemotron-3.5": arm("rq6/nemotron-3.5/base/cve200_pass*.jsonl.gz")}
+for model, harness, files in (("gemma-4-31b", "gemma-4-31b", "rq1/gemma-4-31b/rb"),
+                              ("gemma-4-31b", "muse-glimmer-30b", "rq6/gemma-4-31b/muse-glimmer-30b_harness"),
+                              ("gemma-4-e4b", "gemma-4-e4b", "rq1/gemma-4-e4b/rb"),
+                              ("gpt-oss-120b", "muse-glimmer-30b", "rq6/gpt-oss-120b/muse-glimmer-30b_harness"),
+                              ("nemotron-3.5", "gemma-4-31b", "rq6/nemotron-3.5/gemma-4-31b_harness"),
+                              ("nemotron-3.5", "gemma-4-e4b", "rq6/nemotron-3.5/gemma-4-e4b_harness")):
+    row(f"{model} with the {harness} harness", arm(f"{files}/cve200_pass*.jsonl.gz"), base[model])
 
-print("\nAblation (Gemma-4-E4B, SEC-bench): one component removed, difference to the built harness")
-full = {0: arm("ablation/full_s0_pass*.jsonl.gz"), 1: arm("ablation/full_s1.jsonl.gz")}
-for name, lab in (("baserole", "vanilla instructions"), ("notools", "all three tools"), ("noeditsrc", "editsrc"),
-                  ("noshowsrc", "showsrc"), ("nomem", "memory notes"), ("nofixcheck", "fixcheck"), ("noloopguard", "loop guard")):
-    print(f"  {lab:22}" + "".join(f"  seed {s}: {diff(arm(f'ablation/{name}_s{s}.jsonl.gz'), full[s])}" for s in (0, 1)))
+print("\nRQ4: one component removed from the gemma-4-e4b harness (SEC-bench), difference to the full harness")
+full = {k: arm(f"rq4/ablation/full_pass{k}*.jsonl.gz") for k in (0, 1)}
+for name in ("base_instructions", "no_tools", "no_editsrc", "no_showsrc", "no_memory", "no_fixcheck", "no_loop_guard"):
+    print(f"  {name:18}" + "".join(f"  pass {k}: {diff(arm(f'rq4/ablation/{name}_pass{k}.jsonl.gz'), full[k])}" for k in (0, 1)))
 
-print("\nBuilds without the developer fix (Gemma-4-E4B, SEC-bench)")
-row("vanilla -> no-fix builds", arm("nogold/e4b_nogold_build*_pass*.jsonl.gz"), arm("nogold/e4b_vanilla_pass*.jsonl.gz"))
+print("\nRQ4: builds without the developer fixes (gemma-4-e4b, SEC-bench)")
+row("base -> no-fix builds", arm("rq4/no_fix/build*_pass*.jsonl.gz"), arm("rq4/no_fix/base_pass*.jsonl.gz"))
