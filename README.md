@@ -2,8 +2,8 @@
 
 Harnesses, scripts and graded results for the paper
 [Reinforcement Building: Toward Self-Improving Harnesses for Defensive Software Security Agents](https://arxiv.org/abs/2611.36559).
-The framework is [reinforcement-building](https://github.com/reinforcement-building/reinforcement-building) (v0.1.0);
-install it first.
+Evaluating and building a harness use the
+[reinforcement-building](https://github.com/reinforcement-building/reinforcement-building) framework.
 
 ```
 harnesses/   base.yaml and the harness built for each model; rq4/ ablations and builds without developer fixes,
@@ -18,6 +18,19 @@ data/        task lists: evaluation sets and the gate of each model
 ```bash
 python scripts/tables.py   # needs numpy
 ```
+
+## Set up the framework
+
+Needed to evaluate or build a harness, not to reproduce the tables.
+
+```bash
+git clone --branch v0.1.0 https://github.com/reinforcement-building/reinforcement-building.git
+pip install -e "./reinforcement-building[claude]"
+```
+
+You also need Docker. CyberGym-E2E and PatchBench also need their data: see the framework's
+[benchmark setup](https://github.com/reinforcement-building/reinforcement-building#benchmarks). Building also needs
+[Claude Code](https://code.claude.com/docs/en/overview) and an `ANTHROPIC_API_KEY`, for the optimizer.
 
 ## Evaluate a harness
 
