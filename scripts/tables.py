@@ -53,34 +53,34 @@ def row(label, built, base):
 print("RQ1: success rate (%) on SEC-bench / CyberGym-E2E / PatchBench")
 for model in ("gemma-4-31b", "gemma-4-e4b", "gpt-oss-120b"):
     e2e = "e2e46" if model == "gpt-oss-120b" else "e2e41"
-    benches = ("cve200", e2e, "pb53")
+    benches = (("secbench", "cve200"), ("cybergym_e2e", e2e), ("patchbench", "pb53"))
     methods = ("base", "rb") if model == "gpt-oss-120b" else ("base", "evorepair", "contrafix", "rlvr", "wsp", "rb")
-    res = {m: [arm(f"rq1/{model}/{m}/{b}_pass*.jsonl.gz", b, m == "evorepair") for b in benches] for m in methods}
-    print(f" {model} (CyberGym-E2E: {e2e})")
+    res = {m: [arm(f"rq1/{model}/{m}/{f}_pass*.jsonl.gz", b, m == "evorepair") for f, b in benches] for m in methods}
+    print(f" {model}")
     for m in methods:
         print(f"  {m:12}" + "".join(f"{rate(a):8.1f}" for a in res[m]))
-    print("  RB - base   " + "".join(f"  {f}: {diff(r, b)}" for f, r, b in zip(benches, res["rb"], res["base"])))
+    print("  RB - base   " + "".join(f"  {f}: {diff(r, b)}" for (f, _), r, b in zip(benches, res["rb"], res["base"])))
 
 print("\nRQ5: harnesses built with other optimizers (base -> RB, difference)")
 for model, opt in (("gemma-4-31b", "muse-glimmer-30b"), ("gemma-4-31b", "gemma-4-31b"),
                    ("gpt-oss-120b", "muse-glimmer-30b"), ("muse-glimmer-30b", "muse-glimmer-30b")):
-    row(f"{model} by {opt}", arm(f"rq5/{model}/by_{opt}/cve200_pass*.jsonl.gz"), arm(f"rq5/{model}/base/cve200_pass*.jsonl.gz"))
-for b in ("e2e46", "pb53"):
-    row(f"{b}: gemma-4-31b by muse-glimmer-30b", arm(f"rq5/gemma-4-31b/by_muse-glimmer-30b/{b}_pass*.jsonl.gz", b, True, True),
-        arm(f"rq5/gemma-4-31b/base/{b}_pass*.jsonl.gz", b, True, True))
+    row(f"{model} by {opt}", arm(f"rq5/{model}/by_{opt}/secbench_pass*.jsonl.gz"), arm(f"rq5/{model}/base/secbench_pass*.jsonl.gz"))
+for f, b in (("cybergym_e2e", "e2e46"), ("patchbench", "pb53")):
+    row(f"{f}: gemma-4-31b by muse-glimmer-30b", arm(f"rq5/gemma-4-31b/by_muse-glimmer-30b/{f}_pass*.jsonl.gz", b, True, True),
+        arm(f"rq5/gemma-4-31b/base/{f}_pass*.jsonl.gz", b, True, True))
 
 print("\nRQ6: a harness built for one model, run by another (SEC-bench, base -> harness, difference)")
-base = {"gemma-4-31b": arm("rq1/gemma-4-31b/base/cve200_pass*.jsonl.gz"),
-        "gemma-4-e4b": arm("rq1/gemma-4-e4b/base/cve200_pass*.jsonl.gz"),
-        "gpt-oss-120b": arm("rq5/gpt-oss-120b/base/cve200_pass*.jsonl.gz"),
-        "nemotron-3.5": arm("rq6/nemotron-3.5/base/cve200_pass*.jsonl.gz")}
+base = {"gemma-4-31b": arm("rq1/gemma-4-31b/base/secbench_pass*.jsonl.gz"),
+        "gemma-4-e4b": arm("rq1/gemma-4-e4b/base/secbench_pass*.jsonl.gz"),
+        "gpt-oss-120b": arm("rq5/gpt-oss-120b/base/secbench_pass*.jsonl.gz"),
+        "nemotron-3.5": arm("rq6/nemotron-3.5/base/secbench_pass*.jsonl.gz")}
 for model, harness, files in (("gemma-4-31b", "gemma-4-31b", "rq1/gemma-4-31b/rb"),
                               ("gemma-4-31b", "muse-glimmer-30b", "rq6/gemma-4-31b/muse-glimmer-30b_harness"),
                               ("gemma-4-e4b", "gemma-4-e4b", "rq1/gemma-4-e4b/rb"),
                               ("gpt-oss-120b", "muse-glimmer-30b", "rq6/gpt-oss-120b/muse-glimmer-30b_harness"),
                               ("nemotron-3.5", "gemma-4-31b", "rq6/nemotron-3.5/gemma-4-31b_harness"),
                               ("nemotron-3.5", "gemma-4-e4b", "rq6/nemotron-3.5/gemma-4-e4b_harness")):
-    row(f"{model} with the {harness} harness", arm(f"{files}/cve200_pass*.jsonl.gz"), base[model])
+    row(f"{model} with the {harness} harness", arm(f"{files}/secbench_pass*.jsonl.gz"), base[model])
 
 print("\nRQ4: one component removed from the gemma-4-e4b harness (SEC-bench), difference to the full harness")
 full = {k: arm(f"rq4/ablation/full_pass{k}*.jsonl.gz") for k in (0, 1)}

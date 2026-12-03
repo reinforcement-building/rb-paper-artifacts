@@ -1,6 +1,6 @@
 # Results
 
-Graded evaluation episodes, one JSON line per episode, in files named `<benchmark>_pass<k>.jsonl.gz`.
+Graded evaluation episodes, one JSON line per episode, in files named `<benchmark>_pass<k>.jsonl.gz` (`secbench`, `cybergym_e2e`, `patchbench`).
 `scripts/tables.py` recomputes the paper's numbers from them.
 
 | Folder | Paper | Contents |
